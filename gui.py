@@ -19,6 +19,7 @@ import multiprocessing
 import queue
 import json
 from huggingface_hub import try_to_load_from_cache, scan_cache_dir
+from transcript_timestamps import format_timestamped_transcript, simplify_segments
 
 # Inject system trust store for corporate proxies/SSL inspection
 truststore.inject_into_ssl()
@@ -113,7 +114,8 @@ def transcription_worker(result_queue, audio_path, model_name, language_code, la
         duration = end_time - start_time
         
         # Send result back
-        result_queue.put(("success", (result["text"], duration)))
+        segments = simplify_segments(result.get("segments"))
+        result_queue.put(("success", (result["text"], segments, duration)))
         
     except Exception as e:
         result_queue.put(("error", str(e)))
@@ -527,6 +529,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         self.result_queue = None
         # Remember last visited directory for models
         self.last_model_dir = os.path.join(os.getcwd(), "models") if os.path.exists(os.path.join(os.getcwd(), "models")) else os.getcwd()
+        self.timestamps_var = ctk.BooleanVar(value=True)
 
         # Load saved configuration (before initial on_model_change to avoid overwriting)
         self.load_config()
@@ -551,6 +554,14 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
             variable=self.language_var
         )
         self.language_menu.grid(row=0, column=1, padx=(0, 10), sticky="w")
+
+        self.timestamps_checkbox = ctk.CTkCheckBox(
+            self.options_frame,
+            text="Timestamps",
+            variable=self.timestamps_var,
+            command=self.save_config
+        )
+        self.timestamps_checkbox.grid(row=0, column=2, padx=(10, 0), sticky="w")
 
         # Status / Result Area (Tabs)
         self.tabview = ctk.CTkTabview(self, width=500, height=200)
@@ -624,6 +635,10 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
                 # Restore last model directory
                 if "last_model_dir" in config and os.path.isdir(config["last_model_dir"]):
                     self.last_model_dir = config["last_model_dir"]
+
+                # Restore before the model, because on_model_change() saves the config
+                if isinstance(config.get("timestamps_enabled"), bool):
+                    self.timestamps_var.set(config["timestamps_enabled"])
                 
                 # Restore last selected model
                 if "last_model" in config:
@@ -647,7 +662,8 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         """Save configuration to JSON file."""
         config = {
             "last_model_dir": self.last_model_dir,
-            "last_model": self.model_var.get()
+            "last_model": self.model_var.get(),
+            "timestamps_enabled": bool(self.timestamps_var.get())
         }
         try:
             with open(CONFIG_FILE, "w") as f:
@@ -887,7 +903,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
                 self.reset_ui()
 
     def handle_success(self, content):
-        text, duration = content
+        text, segments, duration = content
         self.batch_total_duration += duration
         
         # Format duration
@@ -901,13 +917,23 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         current_file = self.file_queue[0] if self.file_queue else self.selected_file
         base_name = os.path.splitext(current_file)[0]
         output_path = f"{base_name}.txt"
+        timestamps_enabled = self.timestamps_var.get()
         
         try:
             with open(output_path, "w", encoding="utf-8") as f:
                 f.write(text)
             self.log_message(f"SUCCESS: Transcription saved to:\n{output_path}")
+
+            result_text = text
+            if timestamps_enabled:
+                timestamps_path = f"{base_name}.timestamps.txt"
+                result_text = format_timestamped_transcript(segments)
+                with open(timestamps_path, "w", encoding="utf-8") as f:
+                    f.write(result_text)
+                self.log_message(f"Timestamped transcript saved to:\n{timestamps_path}")
+
             self.log_message(f"Time taken: {time_str}")
-            self.show_transcription_result(text)
+            self.show_transcription_result(result_text)
             
             # Only show popup if it's the last file
             if len(self.file_queue) <= 1:
