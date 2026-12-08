@@ -35,6 +35,7 @@ Open `MLXWhisperTranscriber` from your Applications folder.
 *   **Offline Capable**: Supports loading models from local folders (great for corporate environments).
 *   **User Friendly**: Simple GUI with drag-and-drop support.
 *   **Language Support**: Auto-detection or manual selection (English, Japanese, etc.).
+*   **Timestamped Transcripts**: With **Timestamps** enabled (default), the app also saves `<audio>.timestamps.txt` with lines like `[00:00:04 - 00:00:08] text`. The plain `<audio>.txt` is always saved.
 *   **Progress Tracking**: Real-time logs and progress bar.
 
 ## Models
@@ -74,6 +75,11 @@ If you are in an environment with restricted internet access (e.g., corporate fi
 3.  **Run the App**:
     ```bash
     python gui.py
+    ```
+
+4.  **Run Tests**:
+    ```bash
+    python -m unittest discover -s tests
     ```
 
 ### Build Standalone App
