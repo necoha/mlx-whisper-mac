@@ -20,6 +20,7 @@ import queue
 import json
 from huggingface_hub import try_to_load_from_cache, scan_cache_dir
 from transcript_timestamps import format_timestamped_transcript, simplify_segments
+from speaker_diarization import DIARIZATION_MODEL, diarize_audio, format_speaker_transcript
 
 # Inject system trust store for corporate proxies/SSL inspection
 truststore.inject_into_ssl()
@@ -33,7 +34,8 @@ CONFIG_FILE = os.path.expanduser("~/.mlx_whisper_config.json")
 ctk.set_appearance_mode("System")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
-def transcription_worker(result_queue, audio_path, model_name, language_code, language_name):
+def transcription_worker(result_queue, audio_path, model_name, language_code, language_name,
+                         diarization_enabled=False):
     """
     Worker process for transcription.
     Runs in a separate process to allow termination (Stop button).
@@ -91,15 +93,27 @@ def transcription_worker(result_queue, audio_path, model_name, language_code, la
     sys.stdout = QueueLogger(result_queue)
     sys.stderr = QueueLogger(result_queue)
 
+    phase = "Speaker diarization" if diarization_enabled else "Transcription"
     try:
         print(f"Starting transcription for: {audio_path}")
-        print(f"Loading model ({model_name})...")
+        start_time = time.time()
+        speaker_turns = None
+        audio = audio_path
+        if diarization_enabled:
+            from mlx_whisper.audio import load_audio
+            print("Running speaker diarization...")
+            audio = load_audio(audio_path)
+            speaker_turns = diarize_audio(audio)
 
+        phase = "Transcription"
+        print(f"Loading model ({model_name})...")
         transcribe_args = {
-            "audio": audio_path,
+            "audio": audio,
             "path_or_hf_repo": model_name,
             "verbose": True
         }
+        if diarization_enabled:
+            transcribe_args["word_timestamps"] = True
         
         if language_code:
             transcribe_args["language"] = language_code
@@ -108,17 +122,20 @@ def transcription_worker(result_queue, audio_path, model_name, language_code, la
             print("Language: Auto-detect")
 
         # Run transcription
-        start_time = time.time()
         result = mlx_whisper.transcribe(**transcribe_args)
+        speaker_text = None
+        if speaker_turns is not None:
+            phase = "Speaker alignment"
+            speaker_text = format_speaker_transcript(result["segments"], speaker_turns)
         end_time = time.time()
         duration = end_time - start_time
         
         # Send result back
         segments = simplify_segments(result.get("segments"))
-        result_queue.put(("success", (result["text"], segments, duration)))
+        result_queue.put(("success", (result["text"], segments, duration, speaker_text)))
         
     except Exception as e:
-        result_queue.put(("error", str(e)))
+        result_queue.put(("error", f"{phase} failed: {e}"))
 
 
 class CacheManagerDialog(ctk.CTkToplevel):
@@ -527,9 +544,11 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         self.is_transcribing = False
         self.process = None
         self.result_queue = None
+        self.queue_after_id = None
         # Remember last visited directory for models
         self.last_model_dir = os.path.join(os.getcwd(), "models") if os.path.exists(os.path.join(os.getcwd(), "models")) else os.getcwd()
         self.timestamps_var = ctk.BooleanVar(value=True)
+        self.diarization_var = ctk.BooleanVar(value=False)
 
         # Load saved configuration (before initial on_model_change to avoid overwriting)
         self.load_config()
@@ -562,6 +581,14 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
             command=self.save_config
         )
         self.timestamps_checkbox.grid(row=0, column=2, padx=(10, 0), sticky="w")
+
+        self.diarization_checkbox = ctk.CTkCheckBox(
+            self.options_frame,
+            text="Speaker Diarization (up to 4)",
+            variable=self.diarization_var,
+            command=self.save_config
+        )
+        self.diarization_checkbox.grid(row=0, column=3, padx=(20, 0), sticky="w")
 
         # Status / Result Area (Tabs)
         self.tabview = ctk.CTkTabview(self, width=500, height=200)
@@ -598,6 +625,9 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         self.dnd_bind('<<Drop>>', self.drop_file)
 
     def drop_file(self, event):
+        if self.is_transcribing:
+            self.log_message("Stop transcription before selecting another batch.")
+            return
         # Parse dropped files (handles spaces and multiple files)
         try:
             files = self.tk.splitlist(event.data)
@@ -639,6 +669,8 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
                 # Restore before the model, because on_model_change() saves the config
                 if isinstance(config.get("timestamps_enabled"), bool):
                     self.timestamps_var.set(config["timestamps_enabled"])
+                if isinstance(config.get("diarization_enabled"), bool):
+                    self.diarization_var.set(config["diarization_enabled"])
                 
                 # Restore last selected model
                 if "last_model" in config:
@@ -663,7 +695,8 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         config = {
             "last_model_dir": self.last_model_dir,
             "last_model": self.model_var.get(),
-            "timestamps_enabled": bool(self.timestamps_var.get())
+            "timestamps_enabled": bool(self.timestamps_var.get()),
+            "diarization_enabled": bool(self.diarization_var.get())
         }
         try:
             with open(CONFIG_FILE, "w") as f:
@@ -810,8 +843,12 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
             return
 
         self.is_transcribing = True
+        self.batch_timestamps_enabled = self.timestamps_var.get()
+        self.batch_diarization_enabled = self.diarization_var.get()
         self.transcribe_button.configure(text="Stop Transcription", fg_color="red", hover_color="darkred", command=self.stop_transcription)
         self.browse_button.configure(state="disabled")
+        self.timestamps_checkbox.configure(state="disabled")
+        self.diarization_checkbox.configure(state="disabled")
         
         # Show and start progress bar
         self.progress_bar.pack(pady=10)
@@ -842,13 +879,13 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         # Start Process
         self.process = multiprocessing.Process(
             target=transcription_worker,
-            args=(self.result_queue, audio_path, model_name, language_code, language_selection)
+            args=(self.result_queue, audio_path, model_name, language_code,
+                  language_selection, self.batch_diarization_enabled)
         )
         self.process.start()
 
         # Start polling the queue
-        self.after(100, self.check_queue)
-        self.after(100, self.check_queue)
+        self.queue_after_id = self.after(100, self.check_queue)
 
     def stop_transcription(self):
         if self.process and self.process.is_alive():
@@ -864,6 +901,9 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
             self.reset_ui()
 
     def check_queue(self):
+        self.queue_after_id = None
+        if not self.is_transcribing:
+            return
         try:
             while True:
                 # Get all available messages
@@ -881,7 +921,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
             pass
         
         if self.process and self.process.is_alive():
-            self.after(100, self.check_queue)
+            self.queue_after_id = self.after(100, self.check_queue)
         else:
             # Process died unexpectedly or finished without sending success/error
             if self.is_transcribing:
@@ -903,7 +943,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
                 self.reset_ui()
 
     def handle_success(self, content):
-        text, segments, duration = content
+        text, segments, duration, speaker_text = content
         self.batch_total_duration += duration
         
         # Format duration
@@ -917,7 +957,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
         current_file = self.file_queue[0] if self.file_queue else self.selected_file
         base_name = os.path.splitext(current_file)[0]
         output_path = f"{base_name}.txt"
-        timestamps_enabled = self.timestamps_var.get()
+        timestamps_enabled = self.batch_timestamps_enabled
         
         try:
             with open(output_path, "w", encoding="utf-8") as f:
@@ -931,6 +971,13 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
                 with open(timestamps_path, "w", encoding="utf-8") as f:
                     f.write(result_text)
                 self.log_message(f"Timestamped transcript saved to:\n{timestamps_path}")
+
+            if speaker_text is not None:
+                speakers_path = f"{base_name}.speakers.txt"
+                with open(speakers_path, "w", encoding="utf-8") as f:
+                    f.write(speaker_text)
+                self.log_message(f"Speaker transcript saved to:\n{speakers_path}")
+                result_text = speaker_text
 
             self.log_message(f"Time taken: {time_str}")
             self.show_transcription_result(result_text)
@@ -959,7 +1006,8 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
 
     def handle_error(self, error_msg):
         if "Expecting value" in error_msg or "JSONDecodeError" in error_msg:
-            model_url = f"https://huggingface.co/{self.model_var.get()}"
+            model = DIARIZATION_MODEL if error_msg.startswith("Speaker diarization") else self.model_var.get()
+            model_url = f"https://huggingface.co/{model}"
             error_msg += f"\n\nPossible Cause: Corporate Firewall (Cisco Umbrella) is blocking Hugging Face.\n\nSOLUTION:\n1. Open this URL in your browser:\n{model_url}\n2. Click 'Continue' on the warning page.\n3. Try again."
         
         self.log_message(f"ERROR: {error_msg}")
@@ -996,8 +1044,13 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
 
     def reset_ui(self):
         self.is_transcribing = False
+        if self.queue_after_id is not None:
+            self.after_cancel(self.queue_after_id)
+            self.queue_after_id = None
         self.transcribe_button.configure(text="Start Transcription", fg_color=["#3B8ED0", "#1F6AA5"], hover_color=["#36719F", "#144870"], command=self.start_transcription_thread)
         self.browse_button.configure(state="normal")
+        self.timestamps_checkbox.configure(state="normal")
+        self.diarization_checkbox.configure(state="normal")
         self.progress_bar.stop()
         self.progress_bar.pack_forget()
 

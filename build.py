@@ -8,7 +8,7 @@ import importlib.util
 import plistlib
 
 # Application version
-APP_VERSION = "1.0.28"
+APP_VERSION = "1.0.29"
 
 # Get customtkinter path to include its data files
 ctk_path = os.path.dirname(customtkinter.__file__)
@@ -48,6 +48,7 @@ args = [
     '--hidden-import=mlx.nn',
     '--collect-all=mlx',
     '--collect-all=mlx_whisper',
+    '--hidden-import=mlx_audio.vad.models.sortformer',
     f'--add-data={ctk_path}:customtkinter',  # Include customtkinter themes/images
     f'--add-data={tkdnd_path}:tkinterdnd2',  # Include tkinterdnd2 binaries
     '--runtime-hook=runtime_hook.py',  # Run before main app to setup mlx libraries

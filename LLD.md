@@ -111,6 +111,26 @@ mlx-whisper-mac/
     *   Encoder-Decoder モデルによる推論。
     *   トークンのデコードとテキスト生成。
 
+### 4.2 話者分離 (v1.0.29)
+
+`speaker_diarization.py` は MLX Audio の Streaming Sortformer v2.1 を遅延ロードする。
+GUI の `diarization_enabled` は初期値 OFF とし、モデル復元による設定保存より先に復元する。
+
+1. `transcription_worker` プロセス内で、FFmpeg を利用して 16 kHz・mono にデコードする。
+2. 5 秒単位で Sortformer の `feed()` を呼び、同一録音内で speaker cache を維持する。
+   パディングで増えるフレーム数による時刻ずれを防ぐため、各結果を入力サンプル数の時刻に補正し、チャンク末尾で切り詰める。
+3. 話者モデルを解放後、Whisper を `word_timestamps=True` で実行する。
+4. 単語と話者区間の重複時間を比較し、最長の話者に対応付ける。同点・対応なしは `Unknown` として警告する。
+   単語情報が欠落・不完全な区間は、本文を失わないよう区間単位の対応付けに戻し、警告を出す。
+5. キューには `(text, simplified_segments, duration, speaker_text)` のみを返す。
+   OFF 時の `speaker_text` は `None`、無音で出力なしの場合は空文字とする。
+6. GUI は既存 TXT 出力に加えて `.speakers.txt` を保存し Result に表示する。
+   話者分離 OFF 時はモデルをロードせず、従来の出力形式を維持する。
+
+バッチ開始時に出力オプションを固定し、処理中のドラッグ＆ドロップによる出力先の変更を防ぐ。
+停止時はワーカープロセスを終了し、キュー監視の予約も取り消す。
+話者番号は録音内でのみ有効で、実名識別・別録音との照合・音声トラック分離は行わない。
+
 ## 5. エラーハンドリング (Error Handling)
 
 | エラー種別 | 原因例 | 処理方針 |
