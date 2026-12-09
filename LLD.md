@@ -9,9 +9,12 @@
 
 ```
 mlx-whisper-mac/
-├── gui.py              # メインエントリポイント、GUI、ロジック
-├── requirements.txt    # 依存パッケージリスト
-├── README.md           # ドキュメント
+├── gui.py                    # メインエントリポイント、GUI、ロジック、ワーカープロセス
+├── transcript_timestamps.py  # タイムスタンプ付き出力の整形
+├── speaker_diarization.py    # 話者分離と単語・話者の対応付け
+├── tests/                    # unittest
+├── requirements.txt          # 依存パッケージリスト
+├── README.md                 # ドキュメント
 └── CRD.md / HLD.md / LLD.md
 ```
 
@@ -111,7 +114,18 @@ mlx-whisper-mac/
     *   Encoder-Decoder モデルによる推論。
     *   トークンのデコードとテキスト生成。
 
-### 4.2 話者分離 (v1.0.30)
+### 4.2 タイムスタンプ付き出力 (v1.0.28)
+
+`transcript_timestamps.py` は Whisper の区間情報を整形する。
+GUI の `timestamps_enabled` は初期値 ON とし、設定ファイルに保存して次回起動時に復元する。
+
+1. `simplify_segments(segments)` は各区間を `(start, end, text)` のタプルに変換し、前後の空白を除いて空の区間を除外する。
+   ワーカープロセスからキューで返せるよう、Whisper の区間辞書全体ではなくこの形式だけを返す。
+2. `format_timestamp(seconds)` は秒未満を切り捨て、負の値は 0 として `HH:MM:SS` に変換する。
+3. `format_timestamped_transcript(segments)` は区間ごとに `[HH:MM:SS - HH:MM:SS] テキスト` の1行を作り、末尾を改行で終える。区間がない場合は空文字を返す。
+4. GUI は通常の `.txt` を常に保存し、ON の場合のみ `.timestamps.txt` を追加で保存して Result に表示する。
+
+### 4.3 話者分離 (v1.0.30)
 
 `speaker_diarization.py` は MLX Audio の Nemotron 3 Diarization (8-bit) を遅延ロードする。
 最大8話者に対応し、`MAX_SPEAKERS` を GUI 表示と話者 ID の検証で共有する。
