@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 from math import isclose, isfinite
-from typing import TYPE_CHECKING, NotRequired, Sequence, TypedDict
+from typing import TYPE_CHECKING, Iterator, NotRequired, Sequence, TypedDict
 import warnings
 
 from transcript_timestamps import format_timestamp
@@ -11,7 +11,8 @@ from transcript_timestamps import format_timestamp
 if TYPE_CHECKING:
     import numpy as np
 
-DIARIZATION_MODEL = "mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16"
+DIARIZATION_MODEL = "mlx-community/Nemotron-3-Diarization-8bit"
+MAX_SPEAKERS = 8
 
 
 class WhisperWord(TypedDict):
@@ -54,28 +55,26 @@ def diarize_audio(audio: "np.ndarray") -> list[SpeakerTurn]:
     print("The model is downloaded on first use; recordings stay on this Mac.")
     model = load(DIARIZATION_MODEL, strict=True)
     turns = []
-    try:
-        frame_duration = (
-            model.config.processor_config.hop_length
-            * model.config.fc_encoder_config.subsampling_factor
-        ) / 16000
-        state = model.init_streaming_state()
+    duration = len(audio) / 16000
+
+    def audio_chunks() -> Iterator["np.ndarray"]:
         chunk_samples = 5 * 16000
         for start in range(0, len(audio), chunk_samples):
             chunk = audio[start:start + chunk_samples]
-            chunk_start, chunk_end = start / 16000, (start + len(chunk)) / 16000
-            # feed() counts padded frames. Use the audio sample clock, not that
-            # rounded frame clock, to avoid accumulating timestamp drift.
-            offset = chunk_start - state.frames_processed * frame_duration
-            result, state = model.feed(chunk, state, sample_rate=16000)
+            yield chunk
+            print(f"  Speaker audio: {(start + len(chunk)) / 16000:.1f}/{duration:.1f}s")
+        print("Finishing buffered speaker analysis...")
+
+    try:
+        model.set_streaming_config("offline")
+        # Nemotron emits delayed, absolute timestamps and flushes lookahead when
+        # the chunk iterator ends. Do not offset or clip to the current chunk.
+        for result in model.generate_stream(audio_chunks(), sample_rate=16000):
             for segment in result.segments:
-                turn_start = max(chunk_start, float(segment.start) + offset)
-                turn_end = min(chunk_end, float(segment.end) + offset)
+                turn_start = max(0.0, float(segment.start))
+                turn_end = min(duration, float(segment.end))
                 if turn_end > turn_start:
                     turns.append(SpeakerTurn(turn_start, turn_end, int(segment.speaker)))
-            print(
-                f"  Speaker analysis: {chunk_end:.1f}/{len(audio) / 16000:.1f}s"
-            )
     finally:
         del model
         mx.clear_cache()
@@ -90,8 +89,8 @@ def format_speaker_transcript(
     intervals: dict[int, list[SpeakerTurn]] = {}
     for turn in sorted(turns, key=lambda item: (item.start, item.end, item.speaker)):
         _validate_interval(turn.start, turn.end)
-        if turn.speaker not in range(4):
-            raise ValueError(f"Invalid Sortformer speaker ID: {turn.speaker}")
+        if turn.speaker not in range(MAX_SPEAKERS):
+            raise ValueError(f"Invalid speaker ID: {turn.speaker}")
         if turn.end == turn.start:
             continue
         speaker_turns = intervals.setdefault(turn.speaker, [])

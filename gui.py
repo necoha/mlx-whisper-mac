@@ -20,7 +20,9 @@ import queue
 import json
 from huggingface_hub import try_to_load_from_cache, scan_cache_dir
 from transcript_timestamps import format_timestamped_transcript, simplify_segments
-from speaker_diarization import DIARIZATION_MODEL, diarize_audio, format_speaker_transcript
+from speaker_diarization import (
+    DIARIZATION_MODEL, MAX_SPEAKERS, diarize_audio, format_speaker_transcript,
+)
 
 # Inject system trust store for corporate proxies/SSL inspection
 truststore.inject_into_ssl()
@@ -584,7 +586,7 @@ class App(ctk.CTk, tkinterdnd2.TkinterDnD.DnDWrapper):
 
         self.diarization_checkbox = ctk.CTkCheckBox(
             self.options_frame,
-            text="Speaker Diarization (up to 4)",
+            text=f"Speaker Diarization (up to {MAX_SPEAKERS})",
             variable=self.diarization_var,
             command=self.save_config
         )

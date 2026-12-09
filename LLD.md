@@ -111,14 +111,16 @@ mlx-whisper-mac/
     *   Encoder-Decoder モデルによる推論。
     *   トークンのデコードとテキスト生成。
 
-### 4.2 話者分離 (v1.0.29)
+### 4.2 話者分離 (v1.0.30)
 
-`speaker_diarization.py` は MLX Audio の Streaming Sortformer v2.1 を遅延ロードする。
+`speaker_diarization.py` は MLX Audio の Nemotron 3 Diarization (8-bit) を遅延ロードする。
+最大8話者に対応し、`MAX_SPEAKERS` を GUI 表示と話者 ID の検証で共有する。
 GUI の `diarization_enabled` は初期値 OFF とし、モデル復元による設定保存より先に復元する。
 
 1. `transcription_worker` プロセス内で、FFmpeg を利用して 16 kHz・mono にデコードする。
-2. 5 秒単位で Sortformer の `feed()` を呼び、同一録音内で speaker cache を維持する。
-   パディングで増えるフレーム数による時刻ずれを防ぐため、各結果を入力サンプル数の時刻に補正し、チャンク末尾で切り詰める。
+2. 5 秒単位の PCM イテレータを Nemotron の `generate_stream()` に渡し、同一録音内で speaker cache を維持する。
+   offline プリセット（入力窓30.4秒）を使い、イテレータ終了時にライブラリが `feed(..., final=True)` で残りの音声を処理する。
+   出力は遅延して返る絶対時刻のため、旧 Sortformer 用の時刻補正や現在のチャンク境界での切り詰めは行わず、録音全体の範囲に収める。
 3. 話者モデルを解放後、Whisper を `word_timestamps=True` で実行する。
 4. 単語と話者区間の重複時間を比較し、最長の話者に対応付ける。同点・対応なしは `Unknown` として警告する。
    単語情報が欠落・不完全な区間は、本文を失わないよう区間単位の対応付けに戻し、警告を出す。

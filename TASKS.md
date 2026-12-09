@@ -28,3 +28,4 @@
 | 24 | .movファイル対応 | **完了** | 中 | AI | v1.0.27 |
 | 25 | タイムスタンプ付き文字起こし出力 | **完了** | 中 | AI | `<audio>.timestamps.txt` 出力、設定保存 (#2, v1.0.28) |
 | 26 | MLX話者分離 | **完了** | 中 | AI | Streaming Sortformer v2.1、最大4話者、`.speakers.txt` 出力、初期値OFF (#4, v1.0.29) |
+| 27 | MLX話者分離の8話者対応 | **完了** | 中 | AI | Nemotron 3 Diarization (8-bit)、8話者・末尾処理・長時間音声・アプリ同梱検証 (#5, v1.0.30) |

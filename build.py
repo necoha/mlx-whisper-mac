@@ -8,7 +8,7 @@ import importlib.util
 import plistlib
 
 # Application version
-APP_VERSION = "1.0.29"
+APP_VERSION = "1.0.30"
 
 # Get customtkinter path to include its data files
 ctk_path = os.path.dirname(customtkinter.__file__)
@@ -21,6 +21,9 @@ mlx_spec = importlib.util.find_spec("mlx")
 mlx_path = mlx_spec.submodule_search_locations[0]
 mlx_metallib = os.path.join(mlx_path, "lib", "mlx.metallib")
 mlx_libmlx = os.path.join(mlx_path, "lib", "libmlx.dylib")
+
+mlx_audio_spec = importlib.util.find_spec("mlx_audio")
+mlx_audio_vad_path = os.path.join(mlx_audio_spec.submodule_search_locations[0], "vad")
 
 # macOS 15 compatible mlx package directory (downloaded from PyPI)
 macos15_mlx_src = "macos15_mlx"
@@ -48,7 +51,10 @@ args = [
     '--hidden-import=mlx.nn',
     '--collect-all=mlx',
     '--collect-all=mlx_whisper',
+    '--hidden-import=mlx_audio.vad.models.nemotron_diarization',
     '--hidden-import=mlx_audio.vad.models.sortformer',
+    # MLX Audio's registry scans model directories and parses vad/utils.py.
+    f'--add-data={mlx_audio_vad_path}:mlx_audio/vad',
     f'--add-data={ctk_path}:customtkinter',  # Include customtkinter themes/images
     f'--add-data={tkdnd_path}:tkinterdnd2',  # Include tkinterdnd2 binaries
     '--runtime-hook=runtime_hook.py',  # Run before main app to setup mlx libraries
@@ -134,10 +140,10 @@ if os.path.exists(info_plist_path):
         plistlib.dump(plist, f)
     print(f"  Set version to: {APP_VERSION}")
 
-# Remove .dist-info directories to avoid signing errors
-print("Removing .dist-info directories...")
-contents_dir = os.path.join(dist_dir, f"{app_name}.app", "Contents")
-for root, dirs, files in os.walk(contents_dir, topdown=True):
+# Keep PyInstaller's dependency metadata: httpx2 needs it even at import time.
+# Only the manually copied fallback needs the legacy signing cleanup.
+print("Removing metadata from the copied macOS 15 fallback...")
+for root, dirs, files in os.walk(macos15_mlx_dest, topdown=True):
     # Remove files and broken symlinks
     for f in files:
         if f.endswith(".dist-info"):

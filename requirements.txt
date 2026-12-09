@@ -1,9 +1,9 @@
 mlx-whisper
-mlx>=0.30.3
-mlx-audio==0.4.0
+mlx>=0.32.4
+mlx-audio==0.6.10
 customtkinter
 tkinterdnd2
 packaging
-huggingface-hub>=0.20.0
+huggingface-hub>=1.0
 truststore
 pyinstaller

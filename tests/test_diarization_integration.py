@@ -11,30 +11,49 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import gui
-from speaker_diarization import SpeakerTurn, diarize_audio
+from speaker_diarization import DIARIZATION_MODEL, SpeakerTurn, diarize_audio
 
 
 class DiarizationIntegrationTest(unittest.TestCase):
-    def test_streaming_uses_sample_clock_not_padded_frame_clock(self):
+    def test_streaming_preserves_absolute_times_and_final_buffered_output(self):
         model = Mock()
-        model.config.processor_config.hop_length = 160
-        model.config.fc_encoder_config.subsampling_factor = 8
-        model.init_streaming_state.return_value = SimpleNamespace(frames_processed=0)
+        chunk_lengths = []
 
-        def feed(chunk, state, sample_rate):
-            start = state.frames_processed * 0.08
-            result = SimpleNamespace(segments=[SpeakerTurn(start, start + 5.04, 0)])
-            return result, SimpleNamespace(frames_processed=state.frames_processed + 63)
+        def generate_stream(chunks, sample_rate):
+            self.assertEqual(sample_rate, 16000)
+            for index, chunk in enumerate(chunks):
+                chunk_lengths.append(len(chunk))
+                yield SimpleNamespace(segments=(
+                    [SpeakerTurn(0, 5, 6)] if index == 2 else []
+                ))
+            yield SimpleNamespace(segments=[
+                SpeakerTurn(5, 11.08, 7), SpeakerTurn(11.08, 11.16, 7),
+            ])
 
-        model.feed.side_effect = feed
-        with patch("mlx_audio.vad.load", return_value=model), \
+        model.generate_stream.side_effect = generate_stream
+        with patch("mlx_audio.vad.load", return_value=model) as load, \
                 patch("mlx.core.clear_cache"), redirect_stdout(io.StringIO()):
             turns = diarize_audio(np.zeros(11 * 16000, dtype=np.float32))
-        self.assertEqual(turns, [
-            SpeakerTurn(0, 5, 0), SpeakerTurn(5, 10, 0), SpeakerTurn(10, 11, 0),
-        ])
-        self.assertEqual([len(call.args[0]) for call in model.feed.call_args_list],
-                         [80000, 80000, 16000])
+        self.assertEqual(turns, [SpeakerTurn(0, 5, 6), SpeakerTurn(5, 11, 7)])
+        self.assertEqual(chunk_lengths, [80000, 80000, 16000])
+        load.assert_called_once_with(DIARIZATION_MODEL, strict=True)
+        model.set_streaming_config.assert_called_once_with("offline")
+
+    def test_final_buffered_inference_error_is_not_silenced(self):
+        model = Mock()
+
+        def generate_stream(chunks, sample_rate):
+            for chunk in chunks:
+                yield SimpleNamespace(segments=[])
+            raise RuntimeError("Final flush failed")
+
+        model.generate_stream.side_effect = generate_stream
+        with patch("mlx_audio.vad.load", return_value=model), \
+                patch("mlx.core.clear_cache") as clear_cache, \
+                redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "Final flush failed"):
+            diarize_audio(np.zeros(16000, dtype=np.float32))
+        clear_cache.assert_called_once()
 
     def test_worker_opt_in_and_error_reporting(self):
         result = {
